@@ -16,3 +16,7 @@ artifacts/startup_agent_lora/
 .ipynb_checkpoints/
 
 # Do NOT ignore artifacts/*.json and artifacts/*.png — those are submission evidence.
+
+# Frontend build output and dependencies.
+web/node_modules/
+web/dist/
