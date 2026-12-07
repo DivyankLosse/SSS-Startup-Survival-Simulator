@@ -1,0 +1,7 @@
+# Runtime and test dependencies for the API and the run console.
+# Training dependencies live in requirements-training.txt.
+fastapi
+uvicorn
+pydantic
+httpx
+pytest

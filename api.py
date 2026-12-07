@@ -1,12 +1,19 @@
 """FastAPI application for the Startup Survival Simulator."""
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+import os
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from baseline import run_baseline
 from env import StartupEnv
 from grader import grade
 from models import ResetRequest, StepRequest
+from sessions import SessionStore
 from tasks import get_tasks
 
 app = FastAPI(
@@ -15,14 +22,56 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Keep a single in-process environment instance for the simple demo API.
+ALLOWED_ORIGINS = [origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "").split(",") if origin.strip()]
+if ALLOWED_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=ALLOWED_ORIGINS,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "X-Session-Id"],
+    )
+
+# Requests without an X-Session-Id header keep using this shared env (legacy API behaviour).
 env = StartupEnv(seed=42)
+sessions = SessionStore()
+
+
+def _env_for(session_id: Optional[str]) -> StartupEnv:
+    if session_id is None:
+        return env
+    found = sessions.get(session_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Unknown or expired session. Start a new run.")
+    return found
+
+
+@app.get("/health")
+def health() -> dict:
+    """Liveness check for the hosting platform."""
+    return {"status": "ok"}
+
+
+@app.post("/sessions")
+def create_session() -> dict:
+    """Create a per-visitor simulation session and return its id."""
+    return {"session_id": sessions.create()}
+
+
+WEB_DIST = Path(__file__).resolve().parent / "web" / "dist"
+if (WEB_DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=WEB_DIST / "assets"), name="assets")
 
 
 @app.get("/", response_class=HTMLResponse)
-def root() -> str:
-    """Human-friendly landing page that also guarantees an HTTP 200 at the Space root."""
-    return """
+def root() -> Response:
+    """Serve the built run console, or a static landing page when the frontend is not built."""
+    index = WEB_DIST / "index.html"
+    if index.is_file():
+        return FileResponse(index)
+    return HTMLResponse(content=LANDING_PAGE)
+
+
+LANDING_PAGE = """
     <!DOCTYPE html>
     <html lang="en">
       <head>
@@ -99,25 +148,28 @@ def root() -> str:
 
 
 @app.post("/reset")
-def reset_environment(request: ResetRequest | None = None) -> dict:
+def reset_environment(
+    request: ResetRequest | None = None,
+    x_session_id: Optional[str] = Header(default=None),
+) -> dict:
     """Reset the environment and return the initial state."""
     seed = request.seed if request else None
-    return env.reset(seed=seed).model_dump()
+    return _env_for(x_session_id).reset(seed=seed).model_dump()
 
 
 @app.post("/step")
-def step_environment(request: StepRequest) -> dict:
+def step_environment(request: StepRequest, x_session_id: Optional[str] = Header(default=None)) -> dict:
     """Execute one environment step."""
     try:
-        return env.step(request.action.value)
+        return _env_for(x_session_id).step(request.action.value)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/state")
-def get_state() -> dict:
+def get_state(x_session_id: Optional[str] = Header(default=None)) -> dict:
     """Return the current state."""
-    return env.state().model_dump()
+    return _env_for(x_session_id).state().model_dump()
 
 
 @app.get("/tasks")
@@ -127,10 +179,10 @@ def list_tasks() -> dict:
 
 
 @app.get("/grader")
-def run_grader(task_name: str) -> dict:
+def run_grader(task_name: str, x_session_id: Optional[str] = Header(default=None)) -> dict:
     """Grade the current environment state for a task."""
     try:
-        return grade(task_name, env.state().model_dump())
+        return grade(task_name, _env_for(x_session_id).state().model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
