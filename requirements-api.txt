@@ -5,3 +5,5 @@ uvicorn
 pydantic
 httpx
 pytest
+openai  # imported by inference.py, which test_smoke.py imports
+openai
